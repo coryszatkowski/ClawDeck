@@ -287,14 +287,17 @@ def apply_device_profile(key_count):
     DECK_TERMINAL_SLOTS = TOTAL_KEYS - 1
     ENTER_KEY_INDEX = TOTAL_KEYS - 1
     LAYOUTS = profile["layouts"]
-    LAYOUT_NAMES = list(LAYOUTS.keys())
     NAV_KEYMAP = profile["nav_keymap"]
     NAV_BUTTON_STYLES = profile["nav_button_styles"]
     # Validate all layouts have the correct number of entries
-    for name, layout in LAYOUTS.items():
-        assert len(layout) == TOTAL_KEYS, (
-            f"Layout '{name}' has {len(layout)} entries, expected {TOTAL_KEYS}"
-        )
+    for name, layout in list(LAYOUTS.items()):
+        if len(layout) != TOTAL_KEYS:
+            logger.warning("Layout '%s' has %d entries, expected %d — skipping", name, len(layout), TOTAL_KEYS)
+            del LAYOUTS[name]
+    if not LAYOUTS:
+        logger.error("No valid layouts found for device profile, falling back to default")
+        LAYOUTS = DEVICE_PROFILES[15]["layouts"]
+    LAYOUT_NAMES = list(LAYOUTS.keys())
 
 
 # macOS key codes for arrow keys
@@ -2105,6 +2108,7 @@ end tell
                 if path == "/api/settings":
                     try:
                         new_config = json.loads(body)
+                        new_config = {k: v for k, v in new_config.items() if not k.startswith("_")}
                     except json.JSONDecodeError:
                         self._json_response({"ok": False, "error": "Invalid JSON"}, 400)
                         return

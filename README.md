@@ -1,20 +1,9 @@
-# ClawDeck Mini
-
-> **Fork of [ClawDeck](https://github.com/coryszatkowski/ClawDeck)** by [coryszatkowski](https://github.com/coryszatkowski).
-> All credit for the original project goes to the original author.
-> This fork is not endorsed by or affiliated with the original project.
+# ClawDeck
 
 Map an Elgato Stream Deck to a grid of terminal windows running Claude Code sessions. Each button shows the session's state — idle (blue), working (green), needs permission (red blink). Tap to switch windows, hold to dictate.
 
 Built for the **Stream Deck Original** (15-key, 5x3 grid) on **macOS**.
 Also supports the **Stream Deck Mini** (6-key, 3x2 grid).
-
-## What This Fork Adds
-
-This fork extends the original ClawDeck with two changes:
-
-- **Stream Deck Mini support** — auto-detects the connected device and loads the appropriate profile (grid dimensions, layouts, and nav mode mappings). The Original 15-key behavior is unchanged.
-- **Ghostty terminal support** — adds [Ghostty](https://ghostty.org) to the list of recognized terminal apps for window tiling and management.
 
 ## What It Does
 
@@ -141,8 +130,8 @@ Mini (3×2):
 ## Install
 
 ```bash
-git clone https://github.com/boeightai/ClawDeckMini.git
-cd ClawDeckMini
+git clone https://github.com/coryszatkowski/ClawDeck.git
+cd ClawDeck
 bash setup.sh
 ```
 
@@ -165,11 +154,11 @@ If you use multiple terminal apps (e.g. Terminal.app for the controller and Ghos
 2. Start ClawDeck:
 
 ```bash
-cd ClawDeckMini
-sudo .venv/bin/python main.py
+cd ClawDeck
+.venv/bin/python main.py
 ```
 
-> `sudo` is required for USB HID access to the Stream Deck hardware.
+> If you get a permissions error for USB HID access, try `sudo .venv/bin/python main.py` as a last resort.
 
 3. ClawDeck will auto-detect your device and print:
 ```
@@ -185,7 +174,7 @@ This starts the controller with a terminal REPL and a browser-based settings UI.
 To avoid typing the full path each time, add a shell alias:
 
 ```bash
-echo "alias clawdeck='cd ~/Documents/ClawDeckMini && sudo .venv/bin/python menubar.py'" >> ~/.zshrc
+echo "alias clawdeck='cd ~/Documents/ClawDeck && .venv/bin/python menubar.py'" >> ~/.zshrc
 ```
 
 Then open a new terminal and type `clawdeck` to launch.
@@ -250,10 +239,10 @@ Settings persist to `config.json` automatically.
 For a menu bar experience instead of the terminal REPL:
 
 ```bash
-sudo .venv/bin/python menubar.py
+.venv/bin/python menubar.py
 ```
 
-A crab icon appears in the menu bar. Click it to Start/Stop the controller, Tile Windows, or open Settings. This also requires `sudo` for USB HID access.
+A crab icon appears in the menu bar. Click it to Start/Stop the controller, Tile Windows, or open Settings.
 
 ## How It Works
 
@@ -275,7 +264,7 @@ Claude Code hooks fire on state changes (tool use, permission prompts, idle) and
 
 ## Terminal Apps Supported
 
-Terminal.app, iTerm2, and Ghostty have full TTY mapping (status colors per window). Other apps (Warp, Alacritty, kitty, Hyper) will tile and activate but won't show per-session status colors.
+Terminal.app and iTerm2 have full TTY mapping (status colors per window). Ghostty, Warp, Alacritty, kitty, and Hyper will tile and activate but won't show per-session status colors.
 
 > **Ghostty users:** Make sure to grant Accessibility permissions to Ghostty in System Settings → Privacy & Security → Accessibility. Without this, ClawDeck cannot manage Ghostty windows.
 
