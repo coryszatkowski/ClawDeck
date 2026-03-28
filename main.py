@@ -1951,8 +1951,8 @@ end tell
         poller = threading.Thread(target=self._poll_active_loop, daemon=True)
         poller.start()
 
-        # Amber ANSI color: \033[38;2;255;176;0m  Reset: \033[0m
-        A = "\033[38;2;255;176;0m"
+        # Amber ANSI color: 256-color mode (widely supported)
+        A = "\033[38;5;214m"
         D = "\033[2m"  # dim
         R = "\033[0m"
         print(f"""
