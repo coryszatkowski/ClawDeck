@@ -34,6 +34,8 @@ NAV MODE (tap the active terminal):
 Active terminal is amber; all others are black.
 """
 
+__version__ = "0.2.0"
+
 import time
 import threading
 import subprocess
