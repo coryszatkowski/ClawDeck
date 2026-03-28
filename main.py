@@ -1951,8 +1951,24 @@ end tell
         poller = threading.Thread(target=self._poll_active_loop, daemon=True)
         poller.start()
 
-        print()
-        print("━━━ Stream Deck Controller Running ━━━")
+        # Amber ANSI color: \033[38;2;255;176;0m  Reset: \033[0m
+        A = "\033[38;2;255;176;0m"
+        D = "\033[2m"  # dim
+        R = "\033[0m"
+        print(f"""
+{A}  ██████╗██╗      █████╗ ██╗    ██╗{R}
+{A} ██╔════╝██║     ██╔══██╗██║    ██║{R}
+{A} ██║     ██║     ███████║██║ █╗ ██║{R}
+{A} ██║     ██║     ██╔══██║██║███╗██║{R}
+{A} ╚██████╗███████╗██║  ██║╚███╔███╔╝{R}
+{A}  ╚═════╝╚══════╝╚═╝  ╚═╝ ╚══╝╚══╝{R}
+{A} ██████╗ ███████╗ ██████╗██╗  ██╗{R}
+{A} ██╔══██╗██╔════╝██╔════╝██║ ██╔╝{R}
+{A} ██║  ██║█████╗  ██║     █████╔╝{R}
+{A} ██║  ██║██╔══╝  ██║     ██╔═██╗{R}
+{A} ██████╔╝███████╗╚██████╗██║  ██╗{R}
+{A} ╚═════╝ ╚══════╝ ╚═════╝╚═╝  ╚═╝{R}  {D}v{__version__}{R}
+""")
         print("  Type 'help' for commands")
         if settings_port:
             print(f"  Settings UI: http://127.0.0.1:{settings_port}")
