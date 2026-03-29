@@ -1075,7 +1075,7 @@ end tell
         try:
             # Find Ghostty's PID(s)
             result = subprocess.run(
-                ["pgrep", "-x", "ghostty"], capture_output=True, text=True, timeout=5
+                ["pgrep", "-xi", "ghostty"], capture_output=True, text=True, timeout=5
             )
             if result.returncode != 0 or not result.stdout.strip():
                 return {}
