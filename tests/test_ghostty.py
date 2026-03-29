@@ -3,6 +3,24 @@ from unittest.mock import patch, MagicMock
 import subprocess
 
 
+def test_build_tty_map_skips_none_ttys(controller):
+    """_build_tty_map should skip windows with tty=None (unresolved Ghostty windows)."""
+    def fake_get_ttys(app):
+        if app == "Ghostty":
+            return [
+                {"x": 150, "y": 200, "w": 500, "h": 400, "tty": "ttys001"},
+                {"x": 700, "y": 200, "w": 500, "h": 400, "tty": None},
+            ]
+        return []
+
+    with patch.object(controller, '_get_app_window_ttys', side_effect=fake_get_ttys):
+        with patch.object(controller, '_resolve_tty_cwd', return_value="/tmp"):
+            controller._build_tty_map()
+
+    for slot, tty in controller.slot_tty.items():
+        assert tty is not None, f"Slot {slot} has None TTY"
+
+
 def test_ghostty_returns_tty_via_cwd_match(controller):
     """Ghostty windows get TTY resolved by matching CWD from AppleScript
     against CWD from shell processes."""

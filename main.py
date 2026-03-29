@@ -833,7 +833,7 @@ class DeckController:
                     if (r["x"] <= win_cx <= r["x"] + r["w"]
                             and r["y"] <= win_cy <= r["y"] + r["h"]):
                         primary = self._terminal_to_active_slot(name)
-                        if primary not in tty_map:
+                        if primary not in tty_map and info.get("tty"):
                             tty_map[primary] = info["tty"]
                         break
 
