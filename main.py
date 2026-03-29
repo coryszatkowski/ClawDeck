@@ -1329,7 +1329,10 @@ end tell
         overlay_path = Path(OVERLAY_FILE)
         if self.active_slot is not None:
             terminal_name = self._key_to_terminal(self.active_slot)
-            rect = self._get_terminal_rect(terminal_name) if terminal_name else self._grid_rect(self.active_slot)
+            if self.config.get("auto_column") and self._auto_column_slot == self.active_slot:
+                rect = self._get_column_rect(self.active_slot)
+            else:
+                rect = self._get_terminal_rect(terminal_name) if terminal_name else self._grid_rect(self.active_slot)
             active_color = self._color("active", COLOR_BG_ACTIVE)
             raw_cwd = self.slot_cwd.get(self.active_slot)
             formatted_cwd = self._format_cwd(raw_cwd) if raw_cwd and self.config.get("overlay_label", True) else None
@@ -1552,6 +1555,14 @@ end tell
                      or abs(pos[2] - prev_pos[2]) > SNAP_TOLERANCE
                      or abs(pos[3] - prev_pos[3]) > SNAP_TOLERANCE)
 
+            # Auto-column: skip snap checking for the currently expanded window
+            if self.config.get("auto_column") and self._auto_column_slot is not None:
+                col_rect = self._get_column_rect(self._auto_column_slot)
+                if col_rect and (abs(pos[0] - col_rect["x"]) <= SNAP_TOLERANCE
+                        and abs(pos[1] - col_rect["y"]) <= SNAP_TOLERANCE):
+                    self._snap_candidates.pop(wid, None)
+                    continue
+
             if moved:
                 # Window is moving — reset settle counter
                 self._snap_candidates[wid] = {"pos": pos, "polls_stable": 0, "win": win}
@@ -1656,8 +1667,14 @@ end tell
         else:
             rect = self._grid_rect(slot)
         cx, cy = rect["cx"], rect["cy"]
-        # Find which terminal window is at this slot via Quartz
+        # Single Quartz query — reuse for auto-column and activation
         term_wins = self._get_terminal_windows()
+        self._last_term_wins = term_wins
+
+        # Auto-column: shrink old expanded window first
+        if self.config.get("auto_column") and self._auto_column_slot is not None:
+            self._apply_auto_column(self.active_slot, None)
+
         target_owner = None
         for w in term_wins:
             if (w["x"] <= cx <= w["x"] + w["w"]
@@ -1692,6 +1709,10 @@ end tell
 '''
         subprocess.run(["osascript", "-e", script], capture_output=True)
         self.active_slot = slot
+        # Auto-column: expand new window — re-read windows since activate changed positions
+        if self.config.get("auto_column"):
+            self._last_term_wins = self._get_terminal_windows()
+            self._apply_auto_column(None, slot)
         self._update_overlay()
 
     def _get_frontmost_slot(self):
@@ -1722,6 +1743,12 @@ end tell
                 return self.enter_key_index
             win_cx = bounds.get("X", 0) + bw / 2
             win_cy = bounds.get("Y", 0) + bh / 2
+            # Auto-column: expanded window center shifts, check column rect first
+            if self.config.get("auto_column") and self._auto_column_slot is not None:
+                col_rect = self._get_column_rect(self._auto_column_slot)
+                if col_rect and (col_rect["x"] <= win_cx <= col_rect["x"] + col_rect["w"]
+                        and col_rect["y"] <= win_cy <= col_rect["y"] + col_rect["h"]):
+                    return self._auto_column_slot
             # Match against terminal zones (handles merged slots)
             for name in self._get_terminal_names():
                 r = self._get_terminal_rect(name)
