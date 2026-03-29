@@ -2116,10 +2116,16 @@ end tell
                         if self.config["snap_enabled"] and self._check_snap_to_grid():
                             needs_redraw = True
 
+                        # Cache terminal windows for auto-column
+                        if self.config.get("auto_column"):
+                            self._last_term_wins = self._get_terminal_windows()
+
                         # Check frontmost window
                         slot = self._get_frontmost_slot()
                         if slot != self.active_slot:
+                            old_slot = self.active_slot
                             self.active_slot = slot  # None when non-terminal is frontmost
+                            self._apply_auto_column(old_slot, slot)
                             self._update_overlay()
                             needs_redraw = True
 
@@ -2523,6 +2529,17 @@ end tell
                             controller_ref.tile_windows()
                             time.sleep(0.3)
                             controller_ref._build_tty_map()
+                        # Shrink expanded window if auto-column was turned off
+                        if not new_config.get("auto_column", False) and controller_ref._auto_column_slot is not None:
+                            old_name = controller_ref._key_to_terminal(controller_ref._auto_column_slot)
+                            if old_name:
+                                controller_ref._last_term_wins = controller_ref._get_terminal_windows()
+                                expanded_rect = controller_ref._get_column_rect(controller_ref._auto_column_slot)
+                                win = controller_ref._find_window_at_rect(expanded_rect)
+                                if win:
+                                    normal_rect = controller_ref._get_terminal_rect(old_name)
+                                    controller_ref._move_window_to_rect(win, normal_rect)
+                            controller_ref._auto_column_slot = None
                         controller_ref._update_overlay()
                         controller_ref._update_all_buttons()
                     self._json_response({"ok": True})
