@@ -469,6 +469,7 @@ CONFIG_DEFAULTS = {
     "hold_threshold": HOLD_THRESHOLD_SEC,
     "poll_interval": POLL_INTERVAL,
     "snap_enabled": True,
+    "auto_column": False,
     "mic_command": "fn",   # "fn" = double fn press, anything else = shell command
     "idle_timeout": STATUS_STALE_SEC,  # seconds before idle/working status resets to black
     "layout": "default",
@@ -514,6 +515,8 @@ class DeckController:
         # Snap-to-grid: track window positions to detect drag-and-drop
         self._prev_win_positions = {}   # window_id -> (x, y, w, h)
         self._snap_candidates = {}     # window_id -> {pos, polls_stable, win}
+        self._auto_column_slot = None   # slot currently expanded by auto-column (or None)
+        self._last_term_wins = []    # cached terminal windows from last poll (for auto-column resize)
         self._controller_win_id = None  # Quartz window ID of the controller terminal
 
         # Grid dimensions — defaults for 5x3, overridden by _init_grid() after deck.open()
@@ -646,6 +649,45 @@ class DeckController:
         h = self.screen["h"]
         return {"x": x, "y": y, "w": w, "h": h,
                 "cx": x + w // 2, "cy": y + h // 2}
+
+    def _find_window_at_rect(self, rect):
+        """Find a terminal window matching the given rect (within tolerance).
+        Searches _last_term_wins cache."""
+        for win in self._last_term_wins:
+            if (abs(win["x"] - rect["x"]) <= 5
+                    and abs(win["y"] - rect["y"]) <= 5
+                    and abs(win["w"] - rect["w"]) <= 20
+                    and abs(win["h"] - rect["h"]) <= 20):
+                return win
+        return None
+
+    def _apply_auto_column(self, old_slot, new_slot):
+        """Expand or shrink windows for auto-column mode.
+        Called when active_slot changes."""
+        if not self.config.get("auto_column"):
+            return
+
+        # Shrink the previously expanded window back to its normal grid rect
+        if self._auto_column_slot is not None:
+            old_name = self._key_to_terminal(self._auto_column_slot)
+            if old_name:
+                expanded_rect = self._get_column_rect(self._auto_column_slot)
+                win = self._find_window_at_rect(expanded_rect)
+                if win:
+                    normal_rect = self._get_terminal_rect(old_name)
+                    self._move_window_to_rect(win, normal_rect)
+            self._auto_column_slot = None
+
+        # Expand the new active window to full column height
+        if new_slot is not None:
+            new_name = self._key_to_terminal(new_slot)
+            if new_name:
+                normal_rect = self._get_terminal_rect(new_name)
+                win = self._find_window_at_rect(normal_rect)
+                if win:
+                    col_rect = self._get_column_rect(new_slot)
+                    self._move_window_to_rect(win, col_rect)
+                    self._auto_column_slot = new_slot
 
     def _key_to_terminal(self, key):
         """Get the terminal name for a key index."""
