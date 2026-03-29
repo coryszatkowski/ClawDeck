@@ -35,7 +35,7 @@ NAV MODE (tap the active terminal) — example on 5x3 Original:
 Active terminal is amber; all others are black.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 import time
 import threading
@@ -624,6 +624,28 @@ class DeckController:
         y2 = max(r["y"] + r["h"] for r in rects)
         return {"x": x, "y": y, "w": x2 - x, "h": y2 - y,
                 "cx": (x + x2) // 2, "cy": (y + y2) // 2}
+
+    def _get_column_rect(self, slot):
+        """Get a full-height screen rect spanning the column(s) of the given slot's terminal.
+        Used by auto-column to expand the active window vertically."""
+        if slot is None:
+            return None
+        terminal_name = self._key_to_terminal(slot)
+        if not terminal_name:
+            return None
+        # Find all columns this terminal occupies
+        layout = self._get_layout()
+        slots = [i for i, name in enumerate(layout) if name == terminal_name]
+        cols = set(s % self.cols for s in slots)
+        min_col = min(cols)
+        max_col = max(cols)
+        cell_w = self.screen["w"] / self.cols
+        x = int(self.screen["x"] + min_col * cell_w)
+        w = int((max_col - min_col + 1) * cell_w)
+        y = self.screen["y"]
+        h = self.screen["h"]
+        return {"x": x, "y": y, "w": w, "h": h,
+                "cx": x + w // 2, "cy": y + h // 2}
 
     def _key_to_terminal(self, key):
         """Get the terminal name for a key index."""
