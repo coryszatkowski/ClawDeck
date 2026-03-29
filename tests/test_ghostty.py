@@ -1,6 +1,5 @@
 """Tests for Ghostty TTY resolution via CWD matching."""
 from unittest.mock import patch, MagicMock
-import subprocess
 
 
 def test_build_tty_map_skips_none_ttys(controller):
@@ -21,47 +20,82 @@ def test_build_tty_map_skips_none_ttys(controller):
         assert tty is not None, f"Slot {slot} has None TTY"
 
 
+def _ghostty_run_side_effect(applescript_stdout, pgrep_children, child_ttys, child_cwds):
+    """Build a subprocess.run side effect for Ghostty tests.
+
+    Args:
+        applescript_stdout: stdout from the osascript call (bounds + CWD)
+        pgrep_children: dict of parent_pid -> list of child pids (for pgrep -P)
+        child_ttys: dict of pid -> tty name (for ps -o tty=)
+        child_cwds: dict of pid -> cwd path (for lsof)
+    """
+    def side_effect(cmd, **kwargs):
+        r = MagicMock()
+        if cmd[0] == "osascript":
+            r.returncode = 0
+            r.stdout = applescript_stdout
+            return r
+        elif cmd[0] == "pgrep":
+            if "-xi" in cmd:
+                # pgrep -xi ghostty → return main Ghostty PID
+                r.returncode = 0
+                r.stdout = "12345\n"
+            elif "-P" in cmd:
+                # pgrep -P <parent> → return children
+                parent = cmd[cmd.index("-P") + 1]
+                children = pgrep_children.get(parent, [])
+                if children:
+                    r.returncode = 0
+                    r.stdout = "\n".join(children) + "\n"
+                else:
+                    r.returncode = 1
+                    r.stdout = ""
+            return r
+        elif cmd[0] == "ps":
+            # ps -o tty= -p <pid>
+            pid = cmd[cmd.index("-p") + 1]
+            tty = child_ttys.get(pid, "??")
+            r.returncode = 0
+            r.stdout = tty + "\n"
+            return r
+        elif cmd[0] == "lsof":
+            pid = cmd[cmd.index("-p") + 1]
+            cwd = child_cwds.get(pid)
+            if cwd:
+                r.returncode = 0
+                r.stdout = f"p{pid}\nn{cwd}\n"
+            else:
+                r.returncode = 1
+                r.stdout = ""
+            return r
+        r.returncode = 1
+        r.stdout = ""
+        return r
+    return side_effect
+
+
 def test_ghostty_returns_tty_via_cwd_match(controller):
     """Ghostty windows get TTY resolved by matching CWD from AppleScript
     against CWD from shell processes."""
-    # AppleScript returns: bounds + working directory
-    applescript_result = MagicMock()
-    applescript_result.returncode = 0
-    applescript_result.stdout = "100,200,900,700,/Users/cory/project-a\n300,200,1100,700,/Users/cory/project-b\n"
+    side_effect = _ghostty_run_side_effect(
+        applescript_stdout="100,200,900,700,/Users/cory/project-a\n300,200,1100,700,/Users/cory/project-b\n",
+        # ghostty(12345) → login(100,101) → shell(501,502)
+        pgrep_children={
+            "12345": ["100", "101"],
+            "100": ["501"],
+            "101": ["502"],
+        },
+        child_ttys={
+            "100": "ttys001", "501": "ttys001",
+            "101": "ttys002", "502": "ttys002",
+        },
+        child_cwds={
+            "501": "/Users/cory/project-a",
+            "502": "/Users/cory/project-b",
+        },
+    )
 
-    # ps returns Ghostty child shells with their TTYs
-    ps_result = MagicMock()
-    ps_result.returncode = 0
-    ps_result.stdout = "  501 ttys001\n  502 ttys002\n"
-
-    # lsof returns CWD for each shell PID
-    def lsof_side_effect(cmd, **kwargs):
-        r = MagicMock()
-        r.returncode = 0
-        pid = cmd[cmd.index("-p") + 1]
-        if pid == "501":
-            r.stdout = "p501\nn/Users/cory/project-a\n"
-        elif pid == "502":
-            r.stdout = "p502\nn/Users/cory/project-b\n"
-        else:
-            r.stdout = ""
-        return r
-
-    def run_side_effect(cmd, **kwargs):
-        if cmd[0] == "osascript":
-            return applescript_result
-        elif cmd[0] == "pgrep":
-            r = MagicMock()
-            r.returncode = 0
-            r.stdout = "12345\n"
-            return r
-        elif cmd[0] == "ps":
-            return ps_result
-        elif cmd[0] == "lsof":
-            return lsof_side_effect(cmd, **kwargs)
-        return MagicMock(returncode=1, stdout="")
-
-    with patch("subprocess.run", side_effect=run_side_effect):
+    with patch("subprocess.run", side_effect=side_effect):
         result = controller._get_app_window_ttys("Ghostty")
 
     assert len(result) == 2
@@ -73,39 +107,24 @@ def test_ghostty_returns_tty_via_cwd_match(controller):
 
 def test_ghostty_duplicate_cwd_skips_second(controller):
     """When two Ghostty windows share the same CWD, only the first gets a TTY."""
-    applescript_result = MagicMock()
-    applescript_result.returncode = 0
-    applescript_result.stdout = "100,200,900,700,/Users/cory/same-dir\n300,200,1100,700,/Users/cory/same-dir\n"
+    side_effect = _ghostty_run_side_effect(
+        applescript_stdout="100,200,900,700,/Users/cory/same-dir\n300,200,1100,700,/Users/cory/same-dir\n",
+        pgrep_children={
+            "12345": ["100", "101"],
+            "100": ["501"],
+            "101": ["502"],
+        },
+        child_ttys={
+            "100": "ttys001", "501": "ttys001",
+            "101": "ttys002", "502": "ttys002",
+        },
+        child_cwds={
+            "501": "/Users/cory/same-dir",
+            "502": "/Users/cory/same-dir",
+        },
+    )
 
-    ps_result = MagicMock()
-    ps_result.returncode = 0
-    ps_result.stdout = "  501 ttys001\n  502 ttys002\n"
-
-    def lsof_side_effect(cmd, **kwargs):
-        r = MagicMock()
-        r.returncode = 0
-        pid = cmd[cmd.index("-p") + 1]
-        if pid == "501":
-            r.stdout = "p501\nn/Users/cory/same-dir\n"
-        elif pid == "502":
-            r.stdout = "p502\nn/Users/cory/same-dir\n"
-        return r
-
-    def run_side_effect(cmd, **kwargs):
-        if cmd[0] == "osascript":
-            return applescript_result
-        elif cmd[0] == "pgrep":
-            r = MagicMock()
-            r.returncode = 0
-            r.stdout = "12345\n"
-            return r
-        elif cmd[0] == "ps":
-            return ps_result
-        elif cmd[0] == "lsof":
-            return lsof_side_effect(cmd, **kwargs)
-        return MagicMock(returncode=1, stdout="")
-
-    with patch("subprocess.run", side_effect=run_side_effect):
+    with patch("subprocess.run", side_effect=side_effect):
         result = controller._get_app_window_ttys("Ghostty")
 
     # Both windows returned, but only one has a real TTY
@@ -135,12 +154,11 @@ def test_ghostty_pgrep_fails_returns_empty(controller):
     def run_side_effect(cmd, **kwargs):
         if cmd[0] == "osascript":
             return applescript_result
-        elif cmd[0] == "pgrep":
-            r = MagicMock()
-            r.returncode = 1
-            r.stdout = ""
-            return r
-        return MagicMock(returncode=1, stdout="")
+        # All pgrep calls fail (including -P)
+        r = MagicMock()
+        r.returncode = 1
+        r.stdout = ""
+        return r
 
     with patch("subprocess.run", side_effect=run_side_effect):
         result = controller._get_app_window_ttys("Ghostty")

@@ -999,18 +999,37 @@ end tell
         TODO: Switch to direct 'tty of terminal' once Ghostty ships it
         (see https://github.com/ghostty-org/ghostty/pull/11922).
         """
-        # Step 1: Get window bounds + CWD from AppleScript
+        # Step 1: Get window bounds (System Events) + CWD (Ghostty scripting)
+        # Ghostty's AppleScript dictionary doesn't include 'bounds' on windows,
+        # so we get position/size from System Events and CWD from Ghostty.
         script = '''
+-- Get CWDs from Ghostty scripting API
 tell application "Ghostty"
-    set output to ""
+    set cwds to {}
     repeat with i from 1 to count of windows
         try
-            set b to bounds of window i
-            set d to working directory of focused terminal of selected tab of window i
-            set output to output & (item 1 of b as text) & "," & (item 2 of b as text) & "," & (item 3 of b as text) & "," & (item 4 of b as text) & "," & d & linefeed
+            set t to focused terminal of selected tab of window i
+            set end of cwds to working directory of t
+        on error
+            set end of cwds to "?"
         end try
     end repeat
-    return output
+end tell
+
+-- Get bounds from System Events, pair with CWDs
+tell application "System Events"
+    tell process "Ghostty"
+        set output to ""
+        set i to 1
+        repeat with w in windows
+            set p to position of w
+            set s to size of w
+            set d to item i of cwds
+            set output to output & (item 1 of p as text) & "," & (item 2 of p as text) & "," & ((item 1 of p) + (item 1 of s) as text) & "," & ((item 2 of p) + (item 2 of s) as text) & "," & d & linefeed
+            set i to i + 1
+        end repeat
+        return output
+    end tell
 end tell
 '''
         try:
@@ -1082,18 +1101,35 @@ end tell
 
             ghostty_pids = result.stdout.strip().split("\n")
 
-            # Find child shell processes with their TTYs
+            # Find descendant shell processes with their TTYs.
+            # Ghostty's children are in different process groups, so ps -g
+            # doesn't work. Walk the tree: ghostty → login → shell.
             all_children = []
-            for gpid in ghostty_pids:
-                result = subprocess.run(
-                    ["ps", "-o", "pid=,tty=", "-g", gpid.strip()],
-                    capture_output=True, text=True, timeout=5,
-                )
-                if result.returncode == 0:
-                    for line in result.stdout.strip().split("\n"):
-                        parts = line.strip().split()
-                        if len(parts) == 2:
-                            all_children.append((parts[0], parts[1]))
+            search_pids = [p.strip() for p in ghostty_pids]
+            for _ in range(3):  # max 3 levels deep (ghostty → login → shell)
+                if not search_pids:
+                    break
+                next_pids = []
+                for pid in search_pids:
+                    result = subprocess.run(
+                        ["pgrep", "-P", pid],
+                        capture_output=True, text=True, timeout=5,
+                    )
+                    if result.returncode == 0:
+                        for cpid in result.stdout.strip().split("\n"):
+                            cpid = cpid.strip()
+                            if cpid:
+                                next_pids.append(cpid)
+                                # Get this child's TTY
+                                tty_result = subprocess.run(
+                                    ["ps", "-o", "tty=", "-p", cpid],
+                                    capture_output=True, text=True, timeout=5,
+                                )
+                                if tty_result.returncode == 0:
+                                    tty = tty_result.stdout.strip()
+                                    if tty:
+                                        all_children.append((cpid, tty))
+                search_pids = next_pids
 
             # For each child with a TTY, resolve its CWD
             cwd_to_tty = {}
