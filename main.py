@@ -948,6 +948,8 @@ tell application "iTerm2"
     return output
 end tell
 '''
+        elif app_name == "Ghostty":
+            return self._get_ghostty_window_ttys()
         else:
             return []
 
@@ -983,6 +985,136 @@ end tell
         except Exception:
             logger.warning("Failed to get terminal windows", exc_info=True)
             return []
+
+    def _get_ghostty_window_ttys(self):
+        """Get TTY and bounds for each Ghostty window via CWD matching.
+
+        Ghostty's AppleScript API exposes 'working directory' but not 'tty'.
+        We match each window's CWD against the CWDs of Ghostty's child shell
+        processes to resolve TTYs indirectly.
+
+        Limitation: windows sharing the same CWD can't be distinguished —
+        only the first match gets a TTY. The rest still tile/activate.
+
+        TODO: Switch to direct 'tty of terminal' once Ghostty ships it
+        (see https://github.com/ghostty-org/ghostty/pull/11922).
+        """
+        # Step 1: Get window bounds + CWD from AppleScript
+        script = '''
+tell application "Ghostty"
+    set output to ""
+    repeat with i from 1 to count of windows
+        try
+            set b to bounds of window i
+            set d to working directory of focused terminal of selected tab of window i
+            set output to output & (item 1 of b as text) & "," & (item 2 of b as text) & "," & (item 3 of b as text) & "," & (item 4 of b as text) & "," & d & linefeed
+        end try
+    end repeat
+    return output
+end tell
+'''
+        try:
+            result = subprocess.run(
+                ["osascript", "-e", script], capture_output=True, text=True, timeout=10
+            )
+            if result.returncode != 0 or not result.stdout.strip():
+                return []
+        except Exception:
+            logger.warning("Failed to query Ghostty windows", exc_info=True)
+            return []
+
+        # Parse AppleScript output into window dicts with CWD
+        win_entries = []
+        for line in result.stdout.strip().split("\n"):
+            parts = line.strip().split(",", 4)  # limit split — CWD may contain commas
+            if len(parts) >= 5:
+                try:
+                    left, top, right, bottom = (
+                        int(parts[0]), int(parts[1]),
+                        int(parts[2]), int(parts[3]),
+                    )
+                    cwd = parts[4].strip()
+                    win_entries.append({
+                        "x": left, "y": top,
+                        "w": right - left, "h": bottom - top,
+                        "cwd": cwd,
+                    })
+                except ValueError:
+                    continue
+
+        if not win_entries:
+            return []
+
+        # Step 2: Build CWD → TTY map from Ghostty's child shell processes
+        cwd_to_tty = self._build_ghostty_cwd_tty_map()
+
+        # Step 3: Match windows to TTYs by CWD
+        used_ttys = set()
+        windows = []
+        for entry in win_entries:
+            tty = cwd_to_tty.get(entry["cwd"])
+            if tty and tty not in used_ttys:
+                used_ttys.add(tty)
+                windows.append({
+                    "x": entry["x"], "y": entry["y"],
+                    "w": entry["w"], "h": entry["h"],
+                    "tty": tty,
+                })
+            else:
+                # No TTY match — still include for tiling/activation
+                windows.append({
+                    "x": entry["x"], "y": entry["y"],
+                    "w": entry["w"], "h": entry["h"],
+                    "tty": None,
+                })
+        return windows
+
+    def _build_ghostty_cwd_tty_map(self):
+        """Build a map of CWD → TTY for Ghostty's child shell processes.
+        Returns dict like {"/Users/cory/project": "ttys003"}."""
+        try:
+            # Find Ghostty's PID(s)
+            result = subprocess.run(
+                ["pgrep", "-x", "ghostty"], capture_output=True, text=True, timeout=5
+            )
+            if result.returncode != 0 or not result.stdout.strip():
+                return {}
+
+            ghostty_pids = result.stdout.strip().split("\n")
+
+            # Find child shell processes with their TTYs
+            all_children = []
+            for gpid in ghostty_pids:
+                result = subprocess.run(
+                    ["ps", "-o", "pid=,tty=", "-g", gpid.strip()],
+                    capture_output=True, text=True, timeout=5,
+                )
+                if result.returncode == 0:
+                    for line in result.stdout.strip().split("\n"):
+                        parts = line.strip().split()
+                        if len(parts) == 2:
+                            all_children.append((parts[0], parts[1]))
+
+            # For each child with a TTY, resolve its CWD
+            cwd_to_tty = {}
+            for pid, tty in all_children:
+                if tty == "??" or not tty.startswith("ttys"):
+                    continue
+                result = subprocess.run(
+                    ["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"],
+                    capture_output=True, text=True, timeout=5,
+                )
+                if result.returncode == 0:
+                    for line in result.stdout.strip().split("\n"):
+                        if line.startswith("n"):
+                            cwd = line[1:]
+                            if cwd not in cwd_to_tty:
+                                cwd_to_tty[cwd] = tty
+                            break
+            return cwd_to_tty
+        except Exception:
+            logger.debug("Failed to build Ghostty CWD→TTY map", exc_info=True)
+            return {}
 
     def _read_status_files(self):
         """Read hook status files and update slot_status.
