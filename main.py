@@ -1330,9 +1330,23 @@ end tell
         if self.active_slot is not None:
             terminal_name = self._key_to_terminal(self.active_slot)
             if self.config.get("auto_column") and self._auto_column_slot == self.active_slot:
-                rect = self._get_column_rect(self.active_slot)
+                expected_rect = self._get_column_rect(self.active_slot)
             else:
-                rect = self._get_terminal_rect(terminal_name) if terminal_name else self._grid_rect(self.active_slot)
+                expected_rect = self._get_terminal_rect(terminal_name) if terminal_name else self._grid_rect(self.active_slot)
+            # Use actual window bounds from Quartz instead of theoretical grid rect
+            # so the overlay border matches the real window position/size
+            fresh_wins = self._get_terminal_windows()
+            actual_win = None
+            best_dist = float("inf")
+            for w in fresh_wins:
+                dx = abs(w["x"] - expected_rect["x"])
+                dy = abs(w["y"] - expected_rect["y"])
+                if dx <= 30 and dy <= 30:
+                    dist = dx + dy + abs(w["w"] - expected_rect["w"]) + abs(w["h"] - expected_rect["h"])
+                    if dist < best_dist:
+                        best_dist = dist
+                        actual_win = w
+            rect = actual_win if actual_win else expected_rect
             active_color = self._color("active", COLOR_BG_ACTIVE)
             raw_cwd = self.slot_cwd.get(self.active_slot)
             formatted_cwd = self._format_cwd(raw_cwd) if raw_cwd and self.config.get("overlay_label", True) else None
