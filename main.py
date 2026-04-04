@@ -779,67 +779,44 @@ class DeckController:
 
     def _get_screen_bounds(self):
         """Get the usable frame of the screen where the user's mouse cursor is.
-        Uses Quartz CGDisplay (top-left coords natively) to avoid NSScreen
-        coordinate conversion issues."""
+        Uses NSScreen.visibleFrame (which accounts for menu bar, Dock, and
+        Stage Manager) converted to Quartz top-left-origin coordinates."""
+        from AppKit import NSScreen
+
         # Get mouse position in Quartz coords (top-left origin)
         event = CGEventCreate(None)
         mouse = CGEventGetLocation(event) if event else None
 
-        # Get all active displays
-        err, display_ids, count = CGGetActiveDisplayList(16, None, None)
-
-        # Find the display containing the mouse cursor
-        target_display = CGMainDisplayID()  # fallback
-        if mouse and display_ids:
-            for did in display_ids[:count]:
-                b = CGDisplayBounds(did)
-                if (b.origin.x <= mouse.x <= b.origin.x + b.size.width
-                        and b.origin.y <= mouse.y <= b.origin.y + b.size.height):
-                    target_display = did
+        # Find the NSScreen containing the mouse cursor.
+        # NSScreen uses bottom-left origin, so convert mouse position.
+        main_display_h = CGDisplayBounds(CGMainDisplayID()).size.height
+        target_screen = NSScreen.mainScreen()
+        if mouse:
+            for s in NSScreen.screens():
+                f = s.frame()
+                # Convert Quartz mouse Y to AppKit Y
+                ns_mouse_y = main_display_h - mouse.y
+                if (f.origin.x <= mouse.x <= f.origin.x + f.size.width
+                        and f.origin.y <= ns_mouse_y <= f.origin.y + f.size.height):
+                    target_screen = s
                     break
 
-        disp_bounds = CGDisplayBounds(target_display)
+        visible = target_screen.visibleFrame()
+        full = target_screen.frame()
 
-        # Detect menu bar and dock by scanning Quartz window list directly.
-        # The menu bar is a window owned by "Window Server" at layer 25.
-        # The Dock is owned by "Dock". Both are real windows we can measure.
-        menu_bar_h = 0
-        dock_h = 0
-        all_windows = CGWindowListCopyWindowInfo(
-            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-            kCGNullWindowID,
-        )
-        dx, dw = int(disp_bounds.origin.x), int(disp_bounds.size.width)
-        dy, dh = int(disp_bounds.origin.y), int(disp_bounds.size.height)
+        # Convert AppKit bottom-left origin to Quartz top-left origin.
+        # In AppKit: visibleFrame.origin.y is the bottom edge (above Dock).
+        # In Quartz: y=0 is the top of the main display.
+        quartz_y = int(main_display_h - (visible.origin.y + visible.size.height))
+        x = int(visible.origin.x)
+        w = int(visible.size.width)
+        h = int(visible.size.height)
 
-        for w in all_windows or []:
-            owner = w.get("kCGWindowOwnerName", "")
-            layer = w.get("kCGWindowLayer", 0)
-            b = w.get("kCGWindowBounds", {})
-            bx, by = int(b.get("X", 0)), int(b.get("Y", 0))
-            bw, bh = int(b.get("Width", 0)), int(b.get("Height", 0))
+        menu_bar_h = int(full.size.height - visible.size.height - (visible.origin.y - full.origin.y))
+        dock_h = int(visible.origin.y - full.origin.y)
 
-            # Menu bar: layer 25, spans full display width, at the top
-            if layer == 25 and abs(bx - dx) < 5 and abs(bw - dw) < 5:
-                if abs(by - dy) < 5:
-                    menu_bar_h = max(menu_bar_h, bh)
-
-            # Dock: owned by "Dock", on this display
-            if owner == "Dock" and bx >= dx and bx + bw <= dx + dw + 5:
-                # Bottom dock: sits at the bottom of the display
-                if by + bh >= dy + dh - 5 and bh < dh / 2:
-                    dock_h = max(dock_h, bh)
-
-        if menu_bar_h == 0:
-            menu_bar_h = 25  # safe fallback
-
-        x = int(disp_bounds.origin.x)
-        y = int(disp_bounds.origin.y) + menu_bar_h
-        w = int(disp_bounds.size.width)
-        h = int(disp_bounds.size.height) - menu_bar_h - dock_h
-
-        logger.info("Display at (%d, %d), %dx%d, menu_bar=%dpx, dock=%dpx", x, y, w, h, menu_bar_h, dock_h)
-        return {"x": x, "y": y, "w": w, "h": h}
+        logger.info("Display at (%d, %d), %dx%d, menu_bar=%dpx, dock=%dpx", x, quartz_y, w, h, menu_bar_h, dock_h)
+        return {"x": x, "y": quartz_y, "w": w, "h": h}
 
     def _init_fonts(self):
         """Load system fonts for button labels."""
