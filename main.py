@@ -75,12 +75,14 @@ def _setup_logging():
 
 logger = _setup_logging()
 
+import objc
 from PIL import Image, ImageDraw, ImageFont
 from StreamDeck.DeviceManager import DeviceManager
 from StreamDeck.ImageHelpers import PILHelper
 from Quartz import (
     CGWindowListCopyWindowInfo,
     kCGWindowListOptionOnScreenOnly,
+    kCGWindowListOptionAll,
     kCGWindowListExcludeDesktopElements,
     kCGNullWindowID,
     CGGetActiveDisplayList,
@@ -472,6 +474,7 @@ CONFIG_DEFAULTS = {
     "auto_column": False,
     "mic_command": "fn",   # "fn" = double fn press, anything else = shell command
     "idle_timeout": STATUS_STALE_SEC,  # seconds before idle/working status resets to black
+    "desktop": None,       # None/off = disabled, 1-9 = fixed desktop, "auto" = auto-detect
     "layout": "default",
     "folder_label": "last",  # "last", "two", "full", "off"
     "button_labels": True,   # show folder name on Stream Deck buttons
@@ -1420,6 +1423,9 @@ end tell
         """Arrange terminal windows according to the current layout.
         The controller's own terminal is always placed in slot 14 (bottom-right).
         Remaining windows are matched to layout terminals by proximity."""
+        # Refresh screen bounds in case displays changed (monitor plug/unplug, lid close)
+        self.screen = self._get_screen_bounds()
+        self._last_display_count = self._get_display_count()
         term_wins = self._get_terminal_windows()
         if not term_wins:
             logger.warning("No terminal windows found")
@@ -1655,9 +1661,202 @@ end tell
 
         return best_name
 
+    # macOS virtual key codes for number keys 1-9
+    _DESKTOP_KEYCODES = {1: 18, 2: 19, 3: 20, 4: 21, 5: 23, 6: 22, 7: 26, 8: 28, 9: 25}
+
+    def _get_display_count(self):
+        """Return the number of active displays."""
+        try:
+            err, display_ids, count = CGGetActiveDisplayList(16, None, None)
+            return count if not err else 1
+        except Exception:
+            return 1
+
+    def _get_space_count(self):
+        """Get the number of user Spaces (desktops) using private CGS API."""
+        try:
+            import ctypes
+            cg = ctypes.cdll.LoadLibrary('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
+            cg.CGSMainConnectionID.restype = ctypes.c_uint32
+            conn = cg.CGSMainConnectionID()
+            cg.CGSCopyManagedDisplaySpaces.restype = ctypes.c_void_p
+            cg.CGSCopyManagedDisplaySpaces.argtypes = [ctypes.c_uint32]
+            result = cg.CGSCopyManagedDisplaySpaces(conn)
+            if result:
+                displays = objc.objc_object(c_void_p=ctypes.c_void_p(result))
+                # Count spaces across all displays, only type 0 (user spaces)
+                total = 0
+                for d in displays:
+                    for s in d.get("Spaces", []):
+                        if s.get("type", 0) == 0:
+                            total += 1
+                return max(total, 1)
+        except Exception:
+            logger.debug("Failed to count spaces", exc_info=True)
+        return 1
+
+    def _check_desktop_shortcuts(self, desktop_setting):
+        """Check if Mission Control 'Switch to Desktop N' shortcuts are enabled.
+        Returns a list of desktop numbers that are NOT enabled."""
+        # Symbolic hotkey IDs: 118 = Desktop 1, 119 = Desktop 2, etc.
+        missing = []
+        if isinstance(desktop_setting, int):
+            desktops_to_check = [desktop_setting]
+        elif desktop_setting == "auto":
+            # Only check shortcuts for the actual number of Spaces
+            num_spaces = self._get_space_count()
+            desktops_to_check = list(range(1, num_spaces + 1))
+        else:
+            return []
+        try:
+            result = subprocess.run(
+                ["defaults", "read", "com.apple.symbolichotkeys", "AppleSymbolicHotKeys"],
+                capture_output=True, text=True, timeout=5)
+            output = result.stdout
+            for d in desktops_to_check:
+                hotkey_id = 117 + d  # 118 = Desktop 1, 119 = Desktop 2, ...
+                # Look for the key and check if enabled
+                import re
+                pattern = rf'{hotkey_id}\s*=\s*\{{[^}}]*enabled\s*=\s*(\d)'
+                match = re.search(pattern, output, re.DOTALL)
+                if not match or match.group(1) != '1':
+                    missing.append(d)
+        except Exception:
+            logger.debug("Failed to check Mission Control shortcuts", exc_info=True)
+        return missing
+
+    def _switch_to_desktop(self, desktop_num):
+        """Switch to a specific macOS desktop/Space using Ctrl+{number}.
+        Requires 'Switch to Desktop X' shortcuts enabled in System Settings >
+        Keyboard > Keyboard Shortcuts > Mission Control."""
+        if desktop_num not in self._DESKTOP_KEYCODES:
+            logger.warning("Invalid desktop number: %s (must be 1-9)", desktop_num)
+            return
+        kc = self._DESKTOP_KEYCODES[desktop_num]
+        # Ctrl key modifier flag
+        ctrl_flag = 1 << 18  # kCGEventFlagMaskControl
+        event_down = CGEventCreateKeyboardEvent(None, kc, True)
+        CGEventSetFlags(event_down, ctrl_flag)
+        CGEventPost(kCGHIDEventTap, event_down)
+        event_up = CGEventCreateKeyboardEvent(None, kc, False)
+        CGEventSetFlags(event_up, ctrl_flag)
+        CGEventPost(kCGHIDEventTap, event_up)
+        time.sleep(0.3)  # wait for Space transition animation
+
+    def _get_window_space(self, window_id):
+        """Get the Space ID for a Quartz window using private CGS API.
+        Returns the space ID or None if unavailable."""
+        try:
+            import ctypes
+            cg = ctypes.cdll.LoadLibrary('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
+            cg.CGSMainConnectionID.restype = ctypes.c_uint32
+            conn = cg.CGSMainConnectionID()
+            cg.CGSCopySpacesForWindows.restype = ctypes.c_void_p
+            cg.CGSCopySpacesForWindows.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_void_p]
+            from Foundation import NSArray
+            win_ids = NSArray.arrayWithArray_([window_id])
+            result = cg.CGSCopySpacesForWindows(conn, 7, objc.pyobjc_id(win_ids))
+            if result:
+                spaces = objc.objc_object(c_void_p=ctypes.c_void_p(result))
+                if len(spaces) > 0:
+                    return int(spaces[0])
+        except Exception:
+            logger.debug("Failed to get space for window %s", window_id, exc_info=True)
+        return None
+
+    def _get_active_space(self):
+        """Get the current active Space ID using private CGS API."""
+        try:
+            import ctypes
+            cg = ctypes.cdll.LoadLibrary('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
+            cg.CGSMainConnectionID.restype = ctypes.c_uint32
+            conn = cg.CGSMainConnectionID()
+            cg.CGSGetActiveSpace.restype = ctypes.c_uint64
+            cg.CGSGetActiveSpace.argtypes = [ctypes.c_uint32]
+            return int(cg.CGSGetActiveSpace(conn))
+        except Exception:
+            logger.debug("Failed to get active space", exc_info=True)
+        return None
+
+    def _get_space_desktop_number(self, space_id):
+        """Map a Space ID to its desktop number (1-based) using private CGS API.
+        Returns the desktop number or None."""
+        try:
+            import ctypes
+            cg = ctypes.cdll.LoadLibrary('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
+            cg.CGSMainConnectionID.restype = ctypes.c_uint32
+            conn = cg.CGSMainConnectionID()
+            cg.CGSCopyManagedDisplaySpaces.restype = ctypes.c_void_p
+            cg.CGSCopyManagedDisplaySpaces.argtypes = [ctypes.c_uint32]
+            result = cg.CGSCopyManagedDisplaySpaces(conn)
+            if not result:
+                return None
+            displays = objc.objc_object(c_void_p=ctypes.c_void_p(result))
+            for display in displays:
+                spaces = display.get("Spaces", [])
+                for i, space in enumerate(spaces):
+                    if int(space.get("id64", 0)) == space_id or int(space.get("ManagedSpaceID", 0)) == space_id:
+                        return i + 1  # 1-based desktop number
+        except Exception:
+            logger.debug("Failed to map space %s to desktop number", space_id, exc_info=True)
+        return None
+
+    def _ensure_desktop(self, slot):
+        """Switch to the correct desktop if the 'desktop' setting is configured.
+        For fixed desktop (1-9): always switches to that desktop.
+        For 'auto': detects which Space the target window is on and switches."""
+        desktop = self.config.get("desktop")
+        if not desktop:
+            return
+
+        if isinstance(desktop, int) or (isinstance(desktop, str) and desktop.isdigit()):
+            # Fixed desktop mode
+            self._switch_to_desktop(int(desktop))
+            return
+
+        if desktop == "auto":
+            # Auto-detect: find the window at this slot and check its Space
+            terminal_name = self._key_to_terminal(slot)
+            if not terminal_name:
+                return
+            rect = self._get_terminal_rect(terminal_name)
+            if not rect:
+                return
+            # Query ALL windows (including other Spaces)
+            all_wins = CGWindowListCopyWindowInfo(
+                kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements,
+                kCGNullWindowID,
+            )
+            target_wid = None
+            for w in all_wins or []:
+                owner = w.get("kCGWindowOwnerName", "")
+                if owner not in TERMINAL_APPS:
+                    continue
+                b = w.get("kCGWindowBounds", {})
+                bw, bh = int(b.get("Width", 0)), int(b.get("Height", 0))
+                if bw < 100 or bh < 100:
+                    continue
+                bx, by = int(b.get("X", 0)), int(b.get("Y", 0))
+                if (abs(bx - rect["x"]) <= 30 and abs(by - rect["y"]) <= 30):
+                    target_wid = w.get("kCGWindowNumber")
+                    break
+            if target_wid is None:
+                return
+            # Check if window is on the current Space
+            active_space = self._get_active_space()
+            window_space = self._get_window_space(target_wid)
+            if active_space and window_space and active_space != window_space:
+                desktop_num = self._get_space_desktop_number(window_space)
+                if desktop_num:
+                    logger.info("Auto-switching to desktop %d for window %d", desktop_num, target_wid)
+                    self._switch_to_desktop(desktop_num)
+
     def _activate_slot(self, slot):
         """Focus the terminal window at the given grid slot (any app).
         For merged layouts, resolves to the terminal's primary slot."""
+        # Switch desktop/Space if configured
+        self._ensure_desktop(slot)
+
         terminal_name = self._key_to_terminal(slot)
         if terminal_name:
             # Use the terminal's merged rect for activation
@@ -2139,6 +2338,26 @@ end tell
                                 self._update_overlay()
                                 needs_redraw = True
 
+                            # Check for display changes (monitor plugged/unplugged)
+                            if self.config.get("desktop"):
+                                new_count = self._get_display_count()
+                                if new_count != self._last_display_count:
+                                    old_count = self._last_display_count
+                                    self._last_display_count = new_count
+                                    logger.info("Display count changed: %d → %d", old_count, new_count)
+                                    if new_count < old_count:
+                                        logger.warning("Monitor disconnected — re-tiling for single display")
+                                        self.screen = self._get_screen_bounds()
+                                        self.tile_windows()
+                                        time.sleep(0.3)
+                                        self._build_tty_map()
+                                        self._update_overlay()
+                                        needs_redraw = True
+                                    elif new_count > old_count:
+                                        logger.info("Monitor connected — refreshing screen bounds")
+                                        self.screen = self._get_screen_bounds()
+                                        needs_redraw = True
+
                         # Snap-to-grid: detect dragged windows and snap them
                         if self.config["snap_enabled"] and self._check_snap_to_grid():
                             needs_redraw = True
@@ -2210,6 +2429,7 @@ end tell
             print("  hold <seconds>        Set hold threshold for Whisprflow (default 0.5)")
             print("  poll <seconds>        Set poll interval (default 0.2)")
             print("  snap <on|off>         Toggle snap-to-grid")
+            print("  desktop <1-9|auto|off> Set desktop/Space for terminals")
             print("  mic <fn|command>      Set MIC key action (fn = Whisprflow, or shell command)")
             print("  mic learn             Press a key to capture it as the MIC action")
             print(f"  layout <name>         Set layout ({', '.join(LAYOUT_NAMES)})")
@@ -2284,6 +2504,30 @@ end tell
             self._save_config()
             state = "on" if self.config["snap_enabled"] else "off"
             print(f"  snap → {state}")
+
+        elif cmd == "desktop":
+            if arg is None:
+                val = self.config.get("desktop")
+                print(f"  desktop = {val if val else 'off'}")
+                return
+            if arg.lower() in ("off", "none", "0"):
+                self.config["desktop"] = None
+            elif arg.lower() == "auto":
+                self.config["desktop"] = "auto"
+            elif arg.isdigit() and 1 <= int(arg) <= 9:
+                self.config["desktop"] = int(arg)
+            else:
+                print("  Usage: desktop <1-9|auto|off>")
+                return
+            self._save_config()
+            val = self.config.get("desktop")
+            print(f"  desktop → {val if val else 'off'}")
+            # Check if Mission Control shortcuts are enabled
+            if val and val != "off":
+                missing = self._check_desktop_shortcuts(val)
+                if missing:
+                    print(f"  ⚠ Mission Control shortcuts not enabled for: {', '.join(f'Desktop {d}' for d in missing)}")
+                    print("    Enable in: System Settings > Keyboard > Keyboard Shortcuts > Mission Control")
 
         elif cmd == "mic":
             if arg is None:
@@ -2446,6 +2690,17 @@ end tell
         print("  Type 'help' for commands")
         if settings_port:
             print(f"  Settings UI: http://127.0.0.1:{settings_port}")
+
+        # Check desktop/Space configuration at startup
+        desktop_cfg = self.config.get("desktop")
+        if desktop_cfg:
+            missing = self._check_desktop_shortcuts(desktop_cfg)
+            if missing:
+                print(f"  \033[33m⚠ Desktop switching enabled but Mission Control shortcuts not set for: {', '.join(f'Desktop {d}' for d in missing)}")
+                print(f"    Enable in: System Settings > Keyboard > Keyboard Shortcuts > Mission Control\033[0m")
+
+        # Track display count for change detection
+        self._last_display_count = self._get_display_count()
         print()
 
         try:
@@ -2613,6 +2868,7 @@ if __name__ == "__main__":
         print("  hold <seconds>        Set hold threshold for MIC trigger")
         print("  poll <seconds>        Set poll interval")
         print("  snap <on|off>         Toggle snap-to-grid")
+        print("  desktop <1-9|auto|off> Set desktop/Space for terminals")
         print("  mic <fn|command>      Set MIC key action")
         print("  mic learn             Capture a keystroke for MIC key")
         print("  settings              Open settings in browser")
