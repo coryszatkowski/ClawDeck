@@ -652,14 +652,19 @@ class DeckController:
 
     def _find_window_at_rect(self, rect):
         """Find a terminal window matching the given rect (within tolerance).
-        Searches _last_term_wins cache."""
+        Searches _last_term_wins cache. Uses generous height tolerance to
+        account for macOS adjusting window size (Dock, menu bar, etc.)."""
+        best = None
+        best_dist = float("inf")
         for win in self._last_term_wins:
-            if (abs(win["x"] - rect["x"]) <= 5
-                    and abs(win["y"] - rect["y"]) <= 5
-                    and abs(win["w"] - rect["w"]) <= 20
-                    and abs(win["h"] - rect["h"]) <= 20):
-                return win
-        return None
+            dx = abs(win["x"] - rect["x"])
+            dy = abs(win["y"] - rect["y"])
+            if dx <= 10 and dy <= 10:
+                dist = dx + dy + abs(win["w"] - rect["w"]) + abs(win["h"] - rect["h"])
+                if dist < best_dist:
+                    best_dist = dist
+                    best = win
+        return best
 
     def _apply_auto_column(self, old_slot, new_slot):
         """Expand or shrink windows for auto-column mode.
@@ -892,14 +897,34 @@ class DeckController:
             for info in window_ttys:
                 win_cx = info["x"] + info["w"] / 2
                 win_cy = info["y"] + info["h"] / 2
-                for name in self._get_terminal_names():
-                    r = self._get_terminal_rect(name)
-                    if (r["x"] <= win_cx <= r["x"] + r["w"]
-                            and r["y"] <= win_cy <= r["y"] + r["h"]):
-                        primary = self._terminal_to_active_slot(name)
-                        if primary not in tty_map and info.get("tty"):
-                            tty_map[primary] = info["tty"]
-                        break
+                matched = False
+
+                # Auto-column: check if this is the expanded window (its center
+                # won't match the normal grid rect since it spans the full column)
+                if (self.config.get("auto_column") and self._auto_column_slot is not None):
+                    ac_name = self._key_to_terminal(self._auto_column_slot)
+                    if ac_name:
+                        col_rect = self._get_column_rect(self._auto_column_slot)
+                        normal_rect = self._get_terminal_rect(ac_name)
+                        # Identify the expanded window by its height being much taller
+                        # than a normal grid cell (closer to column height than normal)
+                        if (col_rect and normal_rect
+                                and abs(info["x"] - col_rect["x"]) < 30
+                                and info["h"] > normal_rect["h"] * 1.5):
+                            primary = self._terminal_to_active_slot(ac_name)
+                            if primary not in tty_map and info.get("tty"):
+                                tty_map[primary] = info["tty"]
+                            matched = True
+
+                if not matched:
+                    for name in self._get_terminal_names():
+                        r = self._get_terminal_rect(name)
+                        if (r["x"] <= win_cx <= r["x"] + r["w"]
+                                and r["y"] <= win_cy <= r["y"] + r["h"]):
+                            primary = self._terminal_to_active_slot(name)
+                            if primary not in tty_map and info.get("tty"):
+                                tty_map[primary] = info["tty"]
+                            break
 
         self.slot_tty = tty_map
 
@@ -1494,7 +1519,7 @@ tell application "System Events"
             set wy to item 2 of p
             set ww to item 1 of s
             set wh to item 2 of s
-            if wx = {win["x"]} and wy = {win["y"]} and ww = {win["w"]} and wh = {win["h"]} then
+            if (wx - {win["x"]}) ^ 2 + (wy - {win["y"]}) ^ 2 < 100 and (ww - {win["w"]}) ^ 2 + (wh - {win["h"]}) ^ 2 < 400 then
                 set position of w to {{{r["x"]}, {r["y"]}}}
                 set size of w to {{{r["w"]}, {r["h"]}}}
                 return
@@ -1674,6 +1699,9 @@ end tell
         # Auto-column: shrink old expanded window first
         if self.config.get("auto_column") and self._auto_column_slot is not None:
             self._apply_auto_column(self.active_slot, None)
+            # Re-fetch windows after shrink so position matching uses current state
+            term_wins = self._get_terminal_windows()
+            self._last_term_wins = term_wins
 
         target_owner = None
         for w in term_wins:
